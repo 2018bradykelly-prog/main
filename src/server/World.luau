@@ -424,7 +424,7 @@ function World.createLobby(): Lobby
 	local title, rows = board(lobby, "Leaderboard", Vector3.new(26, 16, 1), at(o.X - 20, 9, o.Z - 36.4) * turn, "TOP MOGGERS", 10)
 	local _, howRows = board(lobby, "HowToPlay", Vector3.new(26, 16, 1), at(o.X + 20, 9, o.Z - 36.4) * turn, "ESCAPE THE CHAD", 8)
 	local lines = {
-		"1. One player becomes the OG Chad.",
+		"1. One player (solo: an AI) is the OG Chad.",
 		"2. Survivors calibrate BP terminals.",
 		"3. Reach Chad rank (100 BP) and power the exit.",
 		"4. Chad hits: Injured, then Downed.",

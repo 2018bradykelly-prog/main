@@ -20,8 +20,7 @@ local folder = Instance.new("Folder")
 folder.Name = "LocalEffects"
 folder.Parent = Workspace
 
-local function rootOf(player: Player): BasePart?
-	local character = player.Character
+local function modelRoot(character: Model?): BasePart?
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 	local root = character and character:FindFirstChild("HumanoidRootPart")
 	if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
@@ -29,7 +28,26 @@ local function rootOf(player: Player): BasePart?
 	end
 	return nil
 end
+local function rootOf(player: Player): BasePart?
+	return modelRoot(player.Character)
+end
 Effects.rootOf = rootOf
+
+-- The practice bot's body, if one is hunting this round.
+function Effects.botModel(): Model?
+	local model = Workspace:FindFirstChild("OGChadBot")
+	return if model and model:IsA("Model") then model else nil
+end
+
+-- The character model for a user id: a player's character or the practice bot.
+function Effects.characterFor(id: number): Model?
+	local player = Players:GetPlayerByUserId(id)
+	if player then
+		return player.Character
+	end
+	local model = Effects.botModel()
+	return if model and model:GetAttribute("UserId") == id then model else nil
+end
 
 -- Chase music -------------------------------------------------------------------
 
@@ -67,6 +85,10 @@ function Effects.updateChase(dt: number, matchPhase: string): number
 					distance = math.min(distance, (killerRoot.Position - survivorRoot.Position).Magnitude)
 				end
 			end
+		end
+		local botRoot = modelRoot(Effects.botModel())
+		if botRoot then
+			distance = math.min(distance, (botRoot.Position - survivorRoot.Position).Magnitude)
 		end
 		if distance == math.huge then
 			eligible = false
@@ -179,8 +201,8 @@ function Effects.hitFlash(overlay: Frame, strong: boolean)
 	TweenService:Create(overlay, TweenInfo.new(0.6), { BackgroundTransparency = 1 }):Play()
 end
 
-function Effects.swing(player: Player)
-	local root = rootOf(player)
+function Effects.swing(character: Model?)
+	local root = modelRoot(character)
 	if not root then
 		return
 	end
@@ -200,8 +222,8 @@ function Effects.swing(player: Player)
 	Debris:AddItem(arc, 0.3)
 end
 
-function Effects.hitSpark(player: Player)
-	local root = rootOf(player)
+function Effects.hitSpark(character: Model?)
+	local root = modelRoot(character)
 	if not root then
 		return
 	end

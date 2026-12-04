@@ -344,16 +344,13 @@ connect(notifyRemote.OnClientEvent, function(payload: any)
 	elseif kind == "Flash" and typeof(payload.Position) == "Vector3" then
 		Effects.flashBurst(payload.Position)
 	elseif kind == "Swing" and type(payload.Id) == "number" then
-		local attacker = Players:GetPlayerByUserId(payload.Id)
+		local attacker = Effects.characterFor(payload.Id)
 		if attacker then
 			Effects.swing(attacker)
 			Poses.swing(attacker)
 		end
 	elseif kind == "Hit" and type(payload.Id) == "number" then
-		local victim = Players:GetPlayerByUserId(payload.Id)
-		if victim then
-			Effects.hitSpark(victim)
-		end
+		Effects.hitSpark(Effects.characterFor(payload.Id))
 		if payload.Id == localPlayer.UserId then
 			Effects.hitFlash(ui.Vignette, payload.Downed == true)
 		end

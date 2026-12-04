@@ -93,6 +93,26 @@ local Config = {
 	ChaseFullVolumeRadius = 18,
 	ChaseMaxVolume = 0.65,
 
+	-- Solo practice: a lone player is hunted by an AI OG Chad. Practice rounds
+	-- give XP but never count as wins on the leaderboard.
+	SoloBot = true,
+	BotUserId = -999,
+	BotName = "OG Chad (Bot)",
+	BotSpeedScale = 0.9, -- of the killer's walk/charge speed
+	BotSightRange = 75,
+	BotHearingRange = 26, -- hears survivors sprinting this close, even through walls
+	BotReactionSeconds = 0.35, -- wind-up in range before each swing
+	BotCloseTargetRange = 12, -- chases a nearby healthy survivor before picking up a downed one
+	BotPickupReach = 5,
+	BotCageReach = 7,
+	BotChargeMin = 14,
+	BotChargeMax = 40,
+	BotMemorySeconds = 8, -- keeps hunting the last-seen spot this long
+	BotLockerSearchRadius = 16,
+	BotLockerSearchChance = 0.6,
+	BotInvestigateSeconds = 15,
+	BotRevealAfterSeconds = 12, -- uses Mog Aura after this long without a target
+
 	-- Persistence. Studio without API access falls back to memory only.
 	DataStoreName = "EscapeTheChad_Profiles_v1",
 	LeaderboardStoreName = "EscapeTheChad_Wins_v1",

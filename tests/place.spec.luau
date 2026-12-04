@@ -18,7 +18,7 @@ local function collect(directory: string)
 end
 collect("src")
 table.sort(scripts)
-assert(#scripts >= 13, "Expected server, client and shared Luau sources")
+assert(#scripts >= 15, "Expected server, client and shared Luau sources")
 for _, path in scripts do
 	local ok, result = pcall(luau.compile, fs.readFile(path))
 	assert(ok, path .. " failed compilation: " .. tostring(result))
@@ -41,7 +41,7 @@ child(storage, "MatchState", "Folder")
 local remotes = child(storage, "Remotes", "Folder")
 child(remotes, "Action", "RemoteEvent")
 child(remotes, "Notify", "RemoteEvent")
-for _, name in { "Config", "Rules", "RoundState", "Abilities", "Maps" } do
+for _, name in { "Config", "Rules", "RoundState", "Abilities", "Maps", "BotBrain" } do
 	local module = child(shared, name, "ModuleScript")
 	assert(module.Source == fs.readFile("src/shared/" .. name .. ".luau"), name .. " source differs from artifact")
 	checks += 1
@@ -52,7 +52,7 @@ local mainServer = child(server, "Main", "Script")
 assert(mainServer.Source == fs.readFile("src/server/Main.server.luau"), "Built server script is stale")
 assert(not mainServer.Disabled, "Server script is disabled")
 checks += 2
-for _, name in { "World", "DataService" } do
+for _, name in { "World", "DataService", "ChadBot" } do
 	local module = child(server, name, "ModuleScript")
 	assert(module.Source == fs.readFile("src/server/" .. name .. ".luau"), name .. " source is stale")
 	checks += 1

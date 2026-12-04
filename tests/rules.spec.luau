@@ -3,6 +3,7 @@ local Config = require("../src/shared/Config")
 local Rules = require("../src/shared/Rules")
 local RoundState = require("../src/shared/RoundState")
 local Abilities = require("../src/shared/Abilities")
+local BotBrain = require("../src/shared/BotBrain")
 
 local passed = 0
 local failed = 0
@@ -509,6 +510,109 @@ test("chase intensity clamps and interpolates smoothly by distance", function()
 	equal(Rules.chaseIntensity((Config.ChaseRadius + Config.ChaseFullVolumeRadius) / 2), 0.5)
 	equal(Rules.chaseIntensity(math.huge), 0)
 	equal(Rules.chaseIntensity(0 / 0), 0)
+end)
+
+-- AI OG Chad decisions ---------------------------------------------------------------
+
+local function snapshot(overrides)
+	local s = {
+		Stunned = false,
+		Carrying = false,
+		Cage = nil,
+		Downed = nil,
+		Target = nil,
+		LastSeen = nil,
+		Locker = nil,
+		Investigate = nil,
+		InRangeFor = 0,
+		AttackReady = true,
+		ChargeReady = true,
+		RevealReady = true,
+		SinceSeen = 0,
+	}
+	for key, value in overrides or {} do
+		s[key] = value
+	end
+	return s
+end
+
+test("bot: stunned waits, even while carrying or next to a target", function()
+	equal(BotBrain.decide(snapshot({ Stunned = true, Carrying = true, Cage = { Id = "C1", Distance = 2 } })).Kind, "Wait")
+	equal(BotBrain.decide(snapshot({ Stunned = true, Target = { Id = 1, Distance = 2 } })).Kind, "Wait")
+end)
+
+test("bot: carrying walks to the nearest cage and cages within reach", function()
+	local far = BotBrain.decide(snapshot({ Carrying = true, Cage = { Id = "C2", Distance = 40 }, Target = { Id = 9, Distance = 3 } }))
+	equal(far.Kind, "MoveToCage", "carrying ignores other survivors")
+	equal(far.Id, "C2")
+	local near = BotBrain.decide(snapshot({ Carrying = true, Cage = { Id = "C2", Distance = Config.BotCageReach } }))
+	equal(near.Kind, "Cage")
+	equal(BotBrain.decide(snapshot({ Carrying = true })).Kind, "Patrol", "no cage: patrol")
+end)
+
+test("bot: picks up downed survivors unless someone healthy is right there", function()
+	local downed = { Id = 5, Distance = 30 }
+	equal(BotBrain.decide(snapshot({ Downed = downed })).Kind, "MoveToDowned")
+	equal(BotBrain.decide(snapshot({ Downed = { Id = 5, Distance = Config.BotPickupReach } })).Kind, "Pickup")
+	equal(BotBrain.decide(snapshot({ Downed = downed, Target = { Id = 6, Distance = 50 } })).Kind, "MoveToDowned", "far target")
+	local close = BotBrain.decide(snapshot({ Downed = downed, Target = { Id = 6, Distance = Config.BotCloseTargetRange } }))
+	equal(close.Kind, "Chase", "a close healthy survivor is chased first")
+	equal(close.Id, 6)
+end)
+
+test("bot: swings only after the reaction wind-up, in range and off cooldown", function()
+	local range = BotBrain.swingRange()
+	assert(range < Config.AttackRange, "bot swings from inside the real attack range")
+	local function attack(distance, inRangeFor, ready)
+		return BotBrain.decide(snapshot({ Target = { Id = 1, Distance = distance }, InRangeFor = inRangeFor, AttackReady = ready })).Attack
+	end
+	equal(attack(range, Config.BotReactionSeconds, true), true)
+	equal(attack(range, Config.BotReactionSeconds - 0.05, true), false, "still winding up")
+	equal(attack(range + 0.5, 5, true), false, "out of range")
+	equal(attack(range, 5, false), false, "cooldown")
+end)
+
+test("bot: charges only on a clear straight path at mid range", function()
+	local function charge(distance, clear, ready)
+		return BotBrain.decide(snapshot({ Target = { Id = 1, Distance = distance, ClearPath = clear }, ChargeReady = ready })).Charge
+	end
+	equal(charge(20, true, true), true)
+	equal(charge(20, false, true), false, "blocked by a wall or window")
+	equal(charge(20, true, false), false, "cooldown")
+	equal(charge(Config.BotChargeMin - 1, true, true), false, "too close")
+	equal(charge(Config.BotChargeMax + 1, true, true), false, "too far")
+end)
+
+test("bot: loses a target, searches the last-seen spot, then maybe a locker, then forgets", function()
+	equal(BotBrain.decide(snapshot({ LastSeen = { Distance = 20, Age = 2 } })).Kind, "Search")
+	local open = BotBrain.decide(snapshot({ LastSeen = { Distance = 2, Age = 3 }, Locker = { Id = "L1", Distance = 4, Search = true } }))
+	equal(open.Kind, "SearchLocker")
+	equal(open.Open, true)
+	local walk = BotBrain.decide(snapshot({ LastSeen = { Distance = 2, Age = 3 }, Locker = { Id = "L1", Distance = 10, Search = true } }))
+	equal(walk.Kind, "SearchLocker")
+	equal(walk.Open, false)
+	equal(BotBrain.decide(snapshot({ LastSeen = { Distance = 2, Age = 3 }, Locker = { Id = "L1", Distance = 4, Search = false } })).Kind, "Forget", "decided not to search")
+	equal(BotBrain.decide(snapshot({ LastSeen = { Distance = 2, Age = 3 }, Locker = { Id = "L1", Distance = Config.BotLockerSearchRadius + 1, Search = true } })).Kind, "Forget", "locker too far")
+	equal(BotBrain.decide(snapshot({ LastSeen = { Distance = 20, Age = Config.BotMemorySeconds } })).Kind, "Patrol", "memory expired")
+end)
+
+test("bot: investigates terminal pings, then patrols and uses Mog Aura when bored", function()
+	equal(BotBrain.decide(snapshot({ Investigate = { Distance = 30, Age = 1 } })).Kind, "Investigate")
+	equal(BotBrain.decide(snapshot({ Investigate = { Distance = 3, Age = 1 } })).Kind, "Patrol", "arrived")
+	equal(BotBrain.decide(snapshot({ Investigate = { Distance = 30, Age = Config.BotInvestigateSeconds } })).Kind, "Patrol", "stale")
+	equal(BotBrain.decide(snapshot({ SinceSeen = Config.BotRevealAfterSeconds })).Reveal, true)
+	equal(BotBrain.decide(snapshot({ SinceSeen = Config.BotRevealAfterSeconds - 1 })).Reveal, false)
+	equal(BotBrain.decide(snapshot({ SinceSeen = 60, RevealReady = false })).Reveal, false)
+end)
+
+test("bot: solo practice settings are sane", function()
+	assert(Config.BotUserId < -100, "bot id must not collide with Studio test players (-1, -2, ...)")
+	assert(Config.KillerWalkSpeed * Config.BotSpeedScale > Config.WalkSpeed, "bot outpaces walking")
+	assert(Config.KillerWalkSpeed * Config.BotSpeedScale < Config.SprintSpeed, "sprinting outpaces the bot")
+	local state = RoundState.new({ 4242, Config.BotUserId }, 2, 0)
+	assert(state, "a practice round is one survivor and the bot")
+	equal(state.KillerId, Config.BotUserId)
+	equal(state.ObjectiveGoal * Config.BPPerObjective >= Config.MaxBP, true, "a lone survivor can still reach Chad rank")
 end)
 
 print(string.format("\n%d passed; %d failed; %d assertions", passed, failed, assertions))

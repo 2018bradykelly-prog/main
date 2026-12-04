@@ -10,8 +10,10 @@
 --   Killer   overhead chop on attack; one arm braced while carrying
 --
 -- R15 only (the Roblox default). R6 characters are left to their animations.
+-- The practice bot (Workspace.OGChadBot) is posed like a killer.
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 local Poses = {}
 
@@ -24,8 +26,9 @@ type Rig = {
 	LeftShoulder: Motor6D?,
 }
 
-local rigs: { [Player]: Rig | false } = {}
-local swingStarted: { [Player]: number } = {}
+-- Keyed by character model; weak keys let removed characters be collected.
+local rigs: { [Model]: Rig | false } = setmetatable({}, { __mode = "k" }) :: any
+local swingStarted: { [Model]: number } = setmetatable({}, { __mode = "k" }) :: any
 local lastPosed: { [Motor6D]: boolean } = {}
 local posed: { [Motor6D]: boolean } = {}
 local SWING_SECONDS = 0.35
@@ -36,19 +39,10 @@ local function motor(character: Model, partName: string, jointName: string): Mot
 	return if joint and joint:IsA("Motor6D") then joint else nil
 end
 
-local function rigFor(player: Player): Rig?
-	local character = player.Character
-	if not character then
-		rigs[player] = nil
-		return nil
-	end
-	local rig = rigs[player]
-	if rig ~= nil and (rig == false or rig.Character == character) then
-		-- Re-check a non-R15 result only when the character changes.
-		if rig == false then
-			return nil
-		end
-		return rig
+local function rigFor(character: Model): Rig?
+	local rig = rigs[character]
+	if rig ~= nil then
+		return if rig == false then nil else rig
 	end
 	if not character:FindFirstChild("UpperTorso") then
 		-- Body parts may still be streaming in; try again next frame.
@@ -62,12 +56,7 @@ local function rigFor(player: Player): Rig?
 		RightShoulder = motor(character, "RightUpperArm", "RightShoulder"),
 		LeftShoulder = motor(character, "LeftUpperArm", "LeftShoulder"),
 	}
-	rigs[player] = created
-	character.AncestryChanged:Once(function()
-		if rigs[player] == created then
-			rigs[player] = nil
-		end
-	end)
+	rigs[character] = created
 	return created
 end
 
@@ -88,8 +77,8 @@ local function raise(radians: number): CFrame
 	return CFrame.Angles(radians, 0, 0)
 end
 
-function Poses.swing(player: Player)
-	swingStarted[player] = os.clock()
+function Poses.swing(character: Model)
+	swingStarted[character] = os.clock()
 end
 
 local function poseSurvivor(rig: Rig, state: string, clock: number)
@@ -116,18 +105,19 @@ local function poseSurvivor(rig: Rig, state: string, clock: number)
 	end
 end
 
-local function poseKiller(player: Player, rig: Rig, clock: number)
-	local carrying = player:GetAttribute("Carrying")
+-- `owner` holds the Carrying attribute: the Player, or the bot model itself.
+local function poseKiller(owner: Instance, rig: Rig, clock: number)
+	local carrying = owner:GetAttribute("Carrying")
 	if type(carrying) == "number" and carrying ~= 0 then
 		set(rig.LeftShoulder, raise(math.rad(165)))
 	end
-	local started = swingStarted[player]
+	local started = swingStarted[rig.Character]
 	if not started then
 		return
 	end
 	local alpha = (clock - started) / SWING_SECONDS
 	if alpha >= 1 or alpha < 0 then
-		swingStarted[player] = nil
+		swingStarted[rig.Character] = nil
 		return
 	end
 	-- Wind up overhead for the first 30%, then chop down and across.
@@ -140,7 +130,8 @@ local function update()
 	table.clear(posed)
 	local clock = os.clock()
 	for _, player in Players:GetPlayers() do
-		local rig = rigFor(player)
+		local character = player.Character
+		local rig = character and rigFor(character)
 		if rig then
 			local role = player:GetAttribute("Role")
 			local state = player:GetAttribute("Status")
@@ -150,6 +141,11 @@ local function update()
 				poseKiller(player, rig, clock)
 			end
 		end
+	end
+	local botModel = Workspace:FindFirstChild("OGChadBot")
+	local botRig = if botModel and botModel:IsA("Model") then rigFor(botModel) else nil
+	if botModel and botRig then
+		poseKiller(botModel, botRig, clock)
 	end
 	-- Joints posed last frame but not this one go back to neutral once. The
 	-- Animator overwrites animated joints anyway, but rarely writes Root.
@@ -164,10 +160,6 @@ end
 function Poses.start(): { RBXScriptConnection }
 	return {
 		RunService.PreSimulation:Connect(update),
-		Players.PlayerRemoving:Connect(function(player)
-			rigs[player] = nil
-			swingStarted[player] = nil
-		end),
 	}
 end
 

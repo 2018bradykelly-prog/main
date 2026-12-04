@@ -5,7 +5,7 @@ A Roblox multiplayer survival horror game. One randomly selected **OG Chad** hun
 ## Play it in Studio
 
 1. Download `ESCAPE_THE_CHAD.zip` (or `ESCAPE_THE_CHAD.rbxlx`) and open the `.rbxlx` in Roblox Studio (**File → Open from File**).
-2. In the **Test** tab choose a multiplayer test (**Clients and Servers** / **Server & Clients** / **Local Server**, depending on your Studio version) with **2 or 3 players** and start. Solo Play waits for a second player.
+2. Press **Play** to try it alone: you'll be a survivor hunted by an **AI OG Chad** (solo practice). For a real match, in the **Test** tab choose a multiplayer test (**Clients and Servers** / **Server & Clients** / **Local Server**, depending on your Studio version) with **2 or 3 players** and start.
 3. In the lobby, open the **Loadout** panel to pick your survivor ability and vote for a map. After a 15-second intermission the winning map is generated and one player becomes the OG Chad.
 
 The map and HUD are generated when the server starts, so an empty editor viewport before Play is expected.
@@ -39,6 +39,15 @@ The map and HUD are generated when the server starts, so an empty editor viewpor
 | Click: Attack | Short-range swing. Two hits down a survivor | 1.4 s miss / 2.6 s hit |
 | Q: Gym Charge | Full-speed sprint for 2.2 s | 20 s |
 | F: Mog Aura | Reveals every survivor not hiding in a locker for 4.5 s | 45 s |
+
+### Solo practice (AI OG Chad)
+A player alone in a server gets a practice round against a bot Chad instead of waiting forever. The bot plays by the same server rules as a human Chad (same attack range, cooldowns, carrying, cages, lockers, Gym Charge and Mog Aura), at 90% of the Chad's speed, so sprinting outruns it and windows, smoke and lockers work against it:
+- It needs **line of sight** (walls and Fog Machine smoke block it), but **hears** you sprinting within 26 studs and hears every **terminal calibration**.
+- It **winds up for 0.35 s** before each swing, so you can dodge out of range.
+- When it loses you it searches where you were last seen, sometimes **checks the nearest locker**, then patrols terminals. After caging you it patrols elsewhere instead of camping.
+- It vaults windows (slowly) when you're straight through one.
+
+Practice rounds award XP but **don't count as wins** on the leaderboard. Turn it off with `Config.SoloBot = false`; tune it with the `Bot*` values in `Config.luau`.
 
 ### Winning
 Survivors win if at least half of them escape. Otherwise the OG Chad wins: everyone was eliminated, or time ran out. If the Chad leaves, survivors win.
@@ -124,6 +133,7 @@ These tests do **not** run Roblox networking, physics, character animation, UI r
 
 ## Studio acceptance checklist
 
+- [ ] Solo **Play**: after the intermission an AI OG Chad spawns, patrols, chases on sight, swings after a wind-up, picks you up, carries you to a cage, checks lockers, vaults windows, and loses you behind smoke. It despawns after the round; the win doesn't touch the leaderboard.
 - [ ] Start 3 clients. Output has no errors. Map vote and loadout selection work in the lobby; the voted map loads.
 - [ ] Role reveal shows; one OG Chad, two survivors. HUD, team list and ability bar match each role.
 - [ ] Terminals: hold E for BP; the overheated screen turns red; the Chad sees a ping. A short hold, the Chad, or a too-distant player get nothing.
@@ -146,9 +156,11 @@ src/shared/Rules.luau           Pure rank/attack/XP/level/vote calculations
 src/shared/RoundState.luau      Pure, server-owned round state machine
 src/shared/Abilities.luau       Survivor and killer ability catalogue
 src/shared/Maps.luau            Map definitions (data)
+src/shared/BotBrain.luau        Pure decision priorities for the AI OG Chad
 src/server/Main.server.luau     Round loop, prompts, combat, carry, abilities, voting
 src/server/World.luau           Builds arenas and the lobby from map data
 src/server/DataService.luau     Profiles (DataStore) and the wins leaderboard
+src/server/ChadBot.luau         Solo-practice AI Chad: perception, pathfinding, vaulting
 src/client/Main.client.luau     Input, prompt filtering, HUD updates, camera, notifications
 src/client/Hud.luau             All UI construction
 src/client/Movement.luau        Stamina sprint, slide, vaulting, dash

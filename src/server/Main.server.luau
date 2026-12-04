@@ -17,6 +17,7 @@ local Abilities = require(Shared.Abilities)
 local Maps = require(Shared.Maps)
 local World = require(script.Parent.World)
 local DataService = require(script.Parent.DataService)
+local ChadBot = require(script.Parent.ChadBot)
 
 local match = ReplicatedStorage:WaitForChild("MatchState")
 local remotes = ReplicatedStorage:WaitForChild("Remotes")
@@ -28,6 +29,10 @@ local lobby = World.createLobby()
 local arena: World.Arena? = nil
 local round: RoundState.State? = nil
 local phase = "Waiting"
+-- Solo practice: the AI OG Chad stands in as the killer. It is player-like
+-- (UserId, DisplayName, Character, Get/SetAttribute) so killer code accepts it.
+local bot: ChadBot.Bot? = nil
+local practice = false
 Players.RespawnTime = 3
 
 local CARRIED_GROUP = "CarriedSurvivor"
@@ -49,7 +54,7 @@ type KillerRuntime = {
 local killer: KillerRuntime = { NextAttackAt = 0, Weld = nil }
 local cageOf: { [number]: string } = {}
 local lockerOf: { [number]: string } = {}
-local cooldowns: { [Player]: { [string]: number } } = {}
+local cooldowns: { [any]: { [string]: number } } = {}
 local lockerUsedAt: { [Player]: number } = {}
 local votes: { [Player]: string } = {}
 local smokes: { { Position: Vector3, Radius: number, Until: number } } = {}
@@ -58,8 +63,11 @@ local actionBudget: { [Player]: { Window: number, Count: number } } = {}
 
 -- Messaging -------------------------------------------------------------------
 
-local function notify(player: Player, payload: { [string]: any })
-	notifyRemote:FireClient(player, payload)
+local function notify(player: any, payload: { [string]: any })
+	-- The bot is not a Player and has no client.
+	if typeof(player) == "Instance" and player:IsA("Player") then
+		notifyRemote:FireClient(player, payload)
+	end
 end
 
 local function notifyAll(payload: { [string]: any })
@@ -119,8 +127,15 @@ local function survivorSpawn(): CFrame
 	return spawns[random:NextInteger(1, #spawns)] * CFrame.new(random:NextNumber(-3, 3), 0, random:NextNumber(-3, 3))
 end
 
-local function killerPlayer(): Player?
-	return if round then Players:GetPlayerByUserId(round.KillerId) else nil
+-- The killer: a Player, or the practice bot (typed any so both fit).
+local function killerPlayer(): any
+	if not round then
+		return nil
+	end
+	if bot and round.KillerId == bot.UserId then
+		return bot
+	end
+	return Players:GetPlayerByUserId(round.KillerId)
 end
 
 local function findCage(id: string?): World.Cage?
@@ -497,11 +512,11 @@ local function isSurvivorFree(player: Player): boolean
 	return survivor ~= nil and RoundState.isFree(survivor) and not survivor.Hidden
 end
 
-local function isKiller(player: Player): boolean
+local function isKiller(player: any): boolean
 	return round ~= nil and round.KillerId == player.UserId
 end
 
-local function killerCanAct(player: Player, t: number): boolean
+local function killerCanAct(player: any, t: number): boolean
 	if not isKiller(player) then
 		return false
 	end
@@ -557,6 +572,9 @@ handlers.Terminal = function(player, prompt, t)
 	if chad then
 		notify(chad, { Kind = "Ping", Position = body.Position, Label = "Terminal calibrated", Duration = Config.TerminalPingSeconds })
 	end
+	if bot and chad == bot then
+		bot:hear(body.Position)
+	end
 	if current.ExitPowered and not wasPowered then
 		powerExits()
 		setMessage("EXIT GATES POWERED! Reach Chad rank and escape before the collapse.")
@@ -608,13 +626,13 @@ handlers.Rescue = function(player, prompt, t)
 	end
 end
 
-handlers.Cage = function(player, prompt, t)
+-- Shared by the cage prompt and the practice bot.
+local function cageCarried(cageId: any, t: number)
 	local current = round :: RoundState.State
 	local carriedId = current.CarryingId
 	if not carriedId then
 		return
 	end
-	local cageId = (prompt.Parent :: BasePart):GetAttribute("CageId")
 	local result = RoundState.cage(current, carriedId, t)
 	if not result then
 		return
@@ -638,14 +656,23 @@ handlers.Cage = function(player, prompt, t)
 	end
 end
 
-handlers.Pickup = function(player, prompt, t)
-	local current = round :: RoundState.State
-	local target = ownerOf(prompt)
-	if not target or not RoundState.pickup(current, target.UserId, t) then
+handlers.Cage = function(_player, prompt, t)
+	cageCarried((prompt.Parent :: BasePart):GetAttribute("CageId"), t)
+end
+
+local function pickupSurvivor(target: Player, t: number)
+	if not RoundState.pickup(round :: RoundState.State, target.UserId, t) then
 		return
 	end
 	attachCarry(target)
 	notify(target, { Kind = "Toast", Text = "You were picked up! Mash SPACE (or the button) to wiggle free.", Tone = "bad" })
+end
+
+handlers.Pickup = function(_player, prompt, t)
+	local target = ownerOf(prompt)
+	if target then
+		pickupSurvivor(target, t)
+	end
 end
 
 handlers.Revive = function(player, prompt, t)
@@ -660,6 +687,24 @@ handlers.Heal = function(player, prompt, t)
 	if target and RoundState.heal(round :: RoundState.State, player.UserId, target.UserId, t) then
 		notify(target, { Kind = "Toast", Text = player.DisplayName .. " patched you up. You are healthy.", Tone = "good" })
 		notify(player, { Kind = "Toast", Text = string.format("+%d BP for healing", Config.BPPerHeal), Tone = "good" })
+	end
+end
+
+-- The killer (a player or the practice bot) opens a locker.
+local function searchLocker(chad: any, locker: World.Locker, t: number)
+	local current = round :: RoundState.State
+	local occupantId = RoundState.lockerOccupant(current, locker.Id)
+	if occupantId and RoundState.grabFromLocker(current, occupantId, t) then
+		lockerOf[occupantId] = nil
+		local occupant = Players:GetPlayerByUserId(occupantId)
+		if occupant then
+			setAnchored(occupant, false)
+			attachCarry(occupant)
+			notify(occupant, { Kind = "Toast", Text = "Found you! Wiggle free (mash SPACE).", Tone = "bad" })
+		end
+		toast("OG Chad pulled a survivor out of a locker!", "bad")
+	else
+		notify(chad, { Kind = "Toast", Text = "Empty locker.", Tone = "info" })
 	end
 end
 
@@ -688,19 +733,7 @@ handlers.Locker = function(player, prompt, t)
 		return
 	end
 	if player.UserId == current.KillerId then
-		local occupantId = RoundState.lockerOccupant(current, locker.Id)
-		if occupantId and RoundState.grabFromLocker(current, occupantId, t) then
-			lockerOf[occupantId] = nil
-			local occupant = Players:GetPlayerByUserId(occupantId)
-			if occupant then
-				setAnchored(occupant, false)
-				attachCarry(occupant)
-				notify(occupant, { Kind = "Toast", Text = "Found you! Wiggle free (mash SPACE).", Tone = "bad" })
-			end
-			toast("OG Chad pulled a survivor out of a locker!", "bad")
-		else
-			notify(player, { Kind = "Toast", Text = "Empty locker.", Tone = "info" })
-		end
+		searchLocker(player, locker, t)
 	end
 end
 
@@ -769,12 +802,12 @@ end)
 
 -- Abilities and combat --------------------------------------------------------
 
-local function abilityReady(player: Player, id: string, t: number): boolean
+local function abilityReady(player: any, id: string, t: number): boolean
 	local list = cooldowns[player]
 	return list ~= nil and (list[id] == nil or t >= list[id])
 end
 
-local function startCooldown(player: Player, ability: Abilities.Ability, t: number)
+local function startCooldown(player: any, ability: Abilities.Ability, t: number)
 	local list = cooldowns[player]
 	if list then
 		list[ability.Id] = t + ability.Cooldown
@@ -810,7 +843,7 @@ local function smokeBlocks(a: Vector3, b: Vector3, t: number): boolean
 	return false
 end
 
-local function clearLine(fromPlayer: Player, toPlayer: Player, a: Vector3, b: Vector3): boolean
+local function clearLine(fromPlayer: any, toPlayer: any, a: Vector3, b: Vector3): boolean
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
 	params.FilterDescendantsInstances = { fromPlayer.Character :: Model, toPlayer.Character :: Model }
@@ -834,7 +867,7 @@ local function stunKiller(seconds: number, reason: string)
 	end
 end
 
-local function killerAttack(player: Player, t: number)
+local function killerAttack(player: any, t: number)
 	local current = round
 	if not current or not killerCanAct(player, t) or current.CarryingId or t < killer.NextAttackAt then
 		return
@@ -894,23 +927,24 @@ local function killerAttack(player: Player, t: number)
 	finishAction()
 end
 
-local function useAbility(player: Player, abilityId: any, t: number)
+-- Returns true when the ability fired (and started its cooldown).
+local function useAbility(player: any, abilityId: any, t: number): boolean
 	local current = round
 	local ability = Abilities.get(abilityId)
 	if not current or phase ~= "Active" or not ability or not abilityReady(player, ability.Id, t) then
-		return
+		return false
 	end
 	local root = rootOf(player)
 	if not root then
-		return
+		return false
 	end
 	if ability.Role == "Killer" then
 		if not killerCanAct(player, t) then
-			return
+			return false
 		end
 		if ability.Id == "Charge" then
 			if current.CarryingId then
-				return
+				return false
 			end
 			player:SetAttribute("ChargeUntil", t + ability.Duration)
 		elseif ability.Id == "Reveal" then
@@ -928,15 +962,15 @@ local function useAbility(player: Player, abilityId: any, t: number)
 				end
 			end
 		else
-			return
+			return false
 		end
 		startCooldown(player, ability, t)
-		return
+		return true
 	end
 
 	-- Survivor abilities: must be their selected loadout and they must be free.
 	if player:GetAttribute("Ability") ~= ability.Id or not isSurvivorFree(player) then
-		return
+		return false
 	end
 	if ability.Id == "Dash" then
 		notify(player, { Kind = "Dash", Duration = ability.Duration })
@@ -999,9 +1033,10 @@ local function useAbility(player: Player, abilityId: any, t: number)
 			notify(player, { Kind = "Stamina" })
 		end
 	else
-		return
+		return false
 	end
 	startCooldown(player, ability, t)
+	return true
 end
 
 local function refreshVoteCounts()
@@ -1218,6 +1253,76 @@ local function publishVoteOptions()
 	refreshVoteCounts()
 end
 
+-- Practice bot -------------------------------------------------------------------
+
+local function spawnBot(spawn: CFrame): ChadBot.Bot
+	local created: ChadBot.Bot
+	created = ChadBot.new(spawn, {
+		round = function()
+			return round
+		end,
+		arena = function()
+			return arena
+		end,
+		now = now,
+		attackReady = function(t)
+			return t >= killer.NextAttackAt
+		end,
+		attack = function(t)
+			if phase == "Active" then
+				killerAttack(created, t)
+			end
+		end,
+		pickup = function(survivorId, t)
+			local target = Players:GetPlayerByUserId(survivorId)
+			if phase == "Active" and target and round and not round.CarryingId then
+				pickupSurvivor(target, t)
+				finishAction()
+			end
+		end,
+		cage = function(cageId, t)
+			if phase == "Active" and round and round.CarryingId then
+				cageCarried(cageId, t)
+				finishAction()
+			end
+		end,
+		searchLocker = function(lockerId, t)
+			local locker = findLocker(lockerId)
+			if phase == "Active" and locker and round and not round.CarryingId then
+				searchLocker(created, locker, t)
+				finishAction()
+			end
+		end,
+		abilityReady = function(abilityId, t)
+			return abilityReady(created, abilityId, t)
+		end,
+		ability = function(abilityId, t)
+			return useAbility(created, abilityId, t)
+		end,
+		smokeBlocks = function(a, b, t)
+			return insideSmoke(b, t) or smokeBlocks(a, b, t)
+		end,
+	})
+	cooldowns[created] = {}
+	return created
+end
+
+local function despawnBot()
+	if bot then
+		cooldowns[bot] = nil
+		bot:destroy()
+		bot = nil
+	end
+end
+
+local function requiredPlayers(): number
+	return if Config.SoloBot then 1 else Config.MinPlayers
+end
+
+local function waitingMessage(): string
+	return if Config.SoloBot then "Waiting for players." else "Waiting for at least two players."
+end
+
 local function finishRound(current: RoundState.State)
 	local rows = {}
 	for _, player in Players:GetPlayers() do
@@ -1230,7 +1335,8 @@ local function finishRound(current: RoundState.State)
 			local stats = current.KillerStats
 			local before, after = DataService.record(player, {
 				XP = xp,
-				Won = won,
+				-- Wins against the practice bot don't go on the leaderboard.
+				Won = won and not practice,
 				Role = if isChad then "Killer" else "Survivor",
 				Escaped = survivor ~= nil and survivor.Status == "Escaped",
 				Calibrations = if survivor then survivor.Stats.Calibrations else 0,
@@ -1253,32 +1359,49 @@ local function finishRound(current: RoundState.State)
 			})
 		end
 	end
+	if bot and current.KillerId == bot.UserId then
+		local stats = current.KillerStats
+		table.insert(rows, {
+			Name = bot.DisplayName,
+			Role = "OG Chad",
+			Outcome = string.format("%d downs · %d cages", stats.Downs, stats.Cages),
+			Rank = "OG Chad",
+			XP = 0,
+			Won = current.Winner == "Killer",
+			LevelUp = false,
+			Level = 0,
+		})
+	end
 	notifyAll({ Kind = "Results", Winner = current.Winner or "None", Result = current.Result or "Round over.", Rows = rows })
 end
 
-setPhase("Waiting", "Waiting for at least two players.")
+setPhase("Waiting", waitingMessage())
 match:SetAttribute("TimeRemaining", 0)
 match:SetAttribute("MapName", "")
 publishVoteOptions()
 syncMatch()
 
 while true do
-	while #Players:GetPlayers() < Config.MinPlayers do
+	while #Players:GetPlayers() < requiredPlayers() do
 		task.wait(0.5)
 	end
 	publishVoteOptions()
 	setPhase("Intermission", "Vote for a map and pick your ability!")
 	local startsAt = now() + Config.IntermissionSeconds
-	while now() < startsAt and #Players:GetPlayers() >= Config.MinPlayers do
+	while now() < startsAt and #Players:GetPlayers() >= requiredPlayers() do
+		setMessage(if #Players:GetPlayers() < Config.MinPlayers
+			then "Solo practice: an AI OG Chad will hunt you. Pick a map and ability!"
+			else "Vote for a map and pick your ability!")
 		match:SetAttribute("TimeRemaining", math.max(0, math.ceil(startsAt - now())))
 		task.wait(0.2)
 	end
 	local participants = Players:GetPlayers()
-	if #participants < Config.MinPlayers then
-		setPhase("Waiting", "Waiting for at least two players.")
+	if #participants < requiredPlayers() then
+		setPhase("Waiting", waitingMessage())
 		match:SetAttribute("TimeRemaining", 0)
 		continue
 	end
+	practice = #participants < Config.MinPlayers
 
 	local def = chooseMap()
 	table.clear(votes)
@@ -1291,9 +1414,19 @@ while true do
 	for _, player in participants do
 		table.insert(ids, player.UserId)
 	end
-	local created = assert(RoundState.new(ids, random:NextInteger(1, #ids), now()))
+	local killerIndex = random:NextInteger(1, #ids)
+	if practice then
+		table.insert(ids, Config.BotUserId)
+		killerIndex = #ids
+	end
+	local created = assert(RoundState.new(ids, killerIndex, now()))
 	round = created
-	setPhase("Active", "Calibrate BP terminals. Avoid the OG Chad.")
+	if practice then
+		bot = spawnBot((arena :: World.Arena).KillerSpawn)
+	end
+	setPhase("Active", if practice
+		then "Practice vs the AI OG Chad. Calibrate terminals, reach Chad rank, escape."
+		else "Calibrate BP terminals. Avoid the OG Chad.")
 	activateArenaPrompts(true)
 	syncMatch()
 	local chad = killerPlayer()
@@ -1314,6 +1447,7 @@ while true do
 	setPhase("Results", created.Result or "Round complete.")
 	activateArenaPrompts(false)
 	detachCarry(created.CarryingId)
+	despawnBot()
 	finishRound(created)
 	for _, player in Players:GetPlayers() do
 		setAnchored(player, false)
@@ -1328,8 +1462,9 @@ while true do
 	World.clear()
 	arena = nil
 	resetRuntime()
+	practice = false
 	match:SetAttribute("MapName", "")
-	setPhase("Waiting", "Waiting for at least two players.")
+	setPhase("Waiting", waitingMessage())
 	match:SetAttribute("TimeRemaining", 0)
 	syncMatch()
 	refreshLeaderboard()
