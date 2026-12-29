@@ -217,9 +217,14 @@ function RoundState.hit(state: State, id: number, now: number): Status?
 	return survivor.Status
 end
 
+-- An input may arrive between a timer expiring and tick emitting its event.
+-- Reject late actions here and leave the transition and notification to tick.
 function RoundState.pickup(state: State, id: number, now: number): boolean
 	local survivor = state.Survivors[id]
 	if not active(state, now) or state.CarryingId or not survivor or survivor.Status ~= "Downed" then
+		return false
+	end
+	if survivor.RecoverAt and now >= survivor.RecoverAt then
 		return false
 	end
 	survivor.Status = "Carried"
@@ -270,6 +275,9 @@ function RoundState.wiggle(state: State, id: number, now: number): string?
 	if not active(state, now) or not survivor or survivor.Status ~= "Carried" or state.CarryingId ~= id then
 		return nil
 	end
+	if survivor.CarriedAt and now - survivor.CarriedAt >= Config.CarryMaxSeconds then
+		return nil
+	end
 	if now - survivor.WiggleWindowAt >= 1 then
 		survivor.WiggleWindowAt = now
 		survivor.WiggleWindowCount = 0
@@ -290,6 +298,9 @@ end
 function RoundState.cage(state: State, id: number, now: number): Status?
 	local survivor = state.Survivors[id]
 	if not active(state, now) or not survivor or survivor.Status ~= "Carried" or state.CarryingId ~= id then
+		return nil
+	end
+	if survivor.CarriedAt and now - survivor.CarriedAt >= Config.CarryMaxSeconds then
 		return nil
 	end
 	state.CarryingId = nil
@@ -317,6 +328,9 @@ function RoundState.rescue(state: State, rescuerId: number, targetId: number, no
 	if not active(state, now) or not rescuer or rescuerId == targetId or not target or target.Status ~= "Caged" then
 		return false
 	end
+	if target.CagedUntil and now >= target.CagedUntil then
+		return false
+	end
 	release(target, now)
 	rescuer.Stats.Rescues += 1
 	addBP(rescuer, Config.BPPerRescue)
@@ -327,6 +341,9 @@ end
 function RoundState.attemptCageEscape(state: State, id: number, now: number, roll: number): boolean?
 	local survivor = state.Survivors[id]
 	if not active(state, now) or not survivor or survivor.Status ~= "Caged" then
+		return nil
+	end
+	if survivor.CagedUntil and now >= survivor.CagedUntil then
 		return nil
 	end
 	if survivor.EscapeAttempts >= Config.CageEscapeAttempts or not finite(roll) then
@@ -344,6 +361,9 @@ function RoundState.revive(state: State, helperId: number, targetId: number, now
 	local helper = freeSurvivor(state, helperId)
 	local target = state.Survivors[targetId]
 	if not active(state, now) or not helper or helperId == targetId or not target or target.Status ~= "Downed" then
+		return false
+	end
+	if target.RecoverAt and now >= target.RecoverAt then
 		return false
 	end
 	release(target, now)

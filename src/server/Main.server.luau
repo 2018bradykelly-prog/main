@@ -607,8 +607,9 @@ handlers.Rescue = function(player, prompt, t)
 	local targetId: number? = nil
 	local soonest = math.huge
 	for id, survivor in current.Survivors do
-		if survivor.Status == "Caged" and cageOf[id] == cageId and (survivor.CagedUntil or math.huge) < soonest then
-			targetId, soonest = id, survivor.CagedUntil or math.huge
+		local deadline = survivor.CagedUntil
+		if survivor.Status == "Caged" and cageOf[id] == cageId and deadline and t < deadline and deadline < soonest then
+			targetId, soonest = id, deadline
 		end
 	end
 	if not targetId then
@@ -1447,8 +1448,8 @@ while true do
 	setPhase("Results", created.Result or "Round complete.")
 	activateArenaPrompts(false)
 	detachCarry(created.CarryingId)
+	finishRound(created) -- Include the practice bot in the results before cleanup.
 	despawnBot()
-	finishRound(created)
 	for _, player in Players:GetPlayers() do
 		setAnchored(player, false)
 		teleport(player, lobby.Spawn * CFrame.new(random:NextNumber(-6, 6), 0, random:NextNumber(-4, 4)))

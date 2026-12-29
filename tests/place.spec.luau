@@ -52,6 +52,10 @@ local mainServer = child(server, "Main", "Script")
 assert(mainServer.Source == fs.readFile("src/server/Main.server.luau"), "Built server script is stale")
 assert(not mainServer.Disabled, "Server script is disabled")
 checks += 2
+-- Results read the live bot's name and stats. Cleanup must follow the broadcast.
+local finish = assert(mainServer.Source:find("finishRound(created)", 1, true))
+assert(mainServer.Source:find("despawnBot()", finish, true), "Solo results must precede bot removal")
+checks += 1
 for _, name in { "World", "DataService", "ChadBot" } do
 	local module = child(server, name, "ModuleScript")
 	assert(module.Source == fs.readFile("src/server/" .. name .. ".luau"), name .. " source is stale")
